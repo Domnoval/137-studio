@@ -1,6 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { guardAiRequest } from '@/lib/ai-guard';
 
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+const MODEL = process.env.AI_MODEL ?? 'claude-sonnet-4-20250514';
+
+const finite = (v: unknown, min: number, max: number) =>
+  typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+
+/** Only well-formed pitch readings get through; nothing free-text reaches the prompt. */
+function readVocalData(raw: unknown): VocalData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Record<string, any>;
+  const range = d.frequencyRange;
+  const notes = d.notesCovered;
+  const ok =
+    finite(d.avgFrequency, 0, 5000) &&
+    finite(d.avgCentsDeviation, -1200, 1200) &&
+    range && finite(range.min, 0, 5000) && finite(range.max, 0, 5000) &&
+    finite(d.totalDuration, 0, 3600) &&
+    finite(d.silencePercentage, 0, 100) &&
+    finite(d.pitchedFrames, 0, 1e7) &&
+    finite(d.totalFrames, 0, 1e7) &&
+    Array.isArray(notes) && notes.length <= 96 &&
+    notes.every((n: unknown) => typeof n === 'string' && /^[A-G][#b]?-?\d{0,2}$/.test(n));
+  return ok ? (d as VocalData) : null;
+}
 
 interface VocalData {
   avgFrequency: number;
@@ -21,8 +45,19 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const guard = await guardAiRequest(request);
+  if (!guard.ok) {
+    return NextResponse.json(
+      { error: guard.error },
+      { status: guard.status, headers: guard.retryAfter ? { 'Retry-After': String(guard.retryAfter) } : undefined },
+    );
+  }
+  const data = readVocalData(guard.body);
+  if (!data) {
+    return NextResponse.json({ error: 'Invalid performance data.' }, { status: 400 });
+  }
+
   try {
-    const data: VocalData = await request.json();
 
     const prompt = `You are an expert vocal coach analyzing a singer's performance data. Be encouraging but honest. Give specific, actionable advice. Keep your response concise (under 200 words).
 
@@ -51,7 +86,7 @@ Format your response as plain text with clear sections. Be warm and motivating â
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-20250514',
+        model: MODEL,
         max_tokens: 512,
         messages: [
           { role: 'user', content: prompt },
@@ -60,12 +95,8 @@ Format your response as plain text with clear sections. Be warm and motivating â
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      console.error('Anthropic API error:', response.status, errorText);
-      return NextResponse.json(
-        { error: `API error: ${response.status}` },
-        { status: response.status },
-      );
+      console.error('Anthropic API error:', response.status);
+      return NextResponse.json({ error: 'The AI service had a problem. Try again.' }, { status: 502 });
     }
 
     const result = await response.json();

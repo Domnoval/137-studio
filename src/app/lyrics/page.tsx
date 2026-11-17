@@ -9,7 +9,6 @@ import {
   type AlgorithmOutput,
   computeAlgorithm,
 } from '@/lib/lyrics/engine';
-import { buildGenerationPrompt, buildRefinementPrompt } from '@/lib/lyrics/prompts';
 import { ModeSelector } from '@/components/lyrics/ModeSelector';
 import { GenreSelector } from '@/components/lyrics/GenreSelector';
 import { ContextBuilder } from '@/components/lyrics/ContextBuilder';
@@ -66,11 +65,10 @@ export default function LyricsPage() {
     setError('');
 
     try {
-      const prompt = buildGenerationPrompt(context, algo);
       const response = await fetch('/api/lyrics', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ kind: 'generate', context }),
       });
 
       if (!response.ok) {
@@ -95,11 +93,10 @@ export default function LyricsPage() {
 
     try {
       const context = buildContext();
-      const prompt = buildRefinementPrompt(lyrics, section, instruction, context, algorithm);
       const response = await fetch('/api/lyrics', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, maxTokens: 1024 }),
+        body: JSON.stringify({ kind: 'refine', context, lyrics, section, instruction }),
       });
 
       if (!response.ok) {
